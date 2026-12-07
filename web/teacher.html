@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>老师端 · 请松开提示台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/teacher.css">
+</head>
+<body>
+  <header class="topbar teacher-topbar">
+    <div class="topbar-text">
+      <h1>老师端 · 「请松开」提示台</h1>
+      <p class="sub">学生开始试按后，把本轮指导页链接发到这台电脑打开。页面实时显示学生正按住的<b>实体键</b>；点一枚键，就给学生发一条「请松开」。一条提示处理完才能发下一条。</p>
+    </div>
+    <div class="top-actions">
+      <span id="connDot" class="conn-dot" title="与网页服务的连接状态" aria-label="连接状态"></span>
+      <span id="roomBadge" class="room-badge" hidden></span>
+    </div>
+  </header>
+
+  <main class="layout teacher-layout">
+    <section class="card" id="landingCard" aria-labelledby="landingTitle">
+      <h2 id="landingTitle">打开学生发来的指导页</h2>
+      <p class="hint">粘贴学生页面上的老师端链接（形如 <code>http://&lt;学生电脑地址&gt;:8000/t/xxxxxxxx</code>），或直接输入 8 位房间号。</p>
+      <form id="roomForm" class="room-form" novalidate>
+        <input id="roomInput" class="room-input" type="text" autocomplete="off" spellcheck="false"
+               placeholder="粘贴链接或输入房间号，例如 a1b2c3d4" aria-label="老师端链接或房间号">
+        <button type="submit" class="btn btn-primary btn-lg">进入老师页</button>
+      </form>
+      <p id="landingMsg" class="form-msg" role="alert" aria-live="polite"></p>
+      <p class="hint">也可以直接让学生把浏览器地址栏里的 <code>/t/房间号</code> 链接发到本机浏览器。</p>
+    </section>
+
+    <div id="teacherApp" hidden>
+      <section class="card guide-card" id="guideCard" aria-labelledby="guideTitle">
+        <h2 id="guideTitle"><span class="step-no">指</span>本轮指导页（学生发来的目标）</h2>
+        <div id="guidePanel"></div>
+      </section>
+
+      <section class="card held-card" id="heldCard" aria-labelledby="heldTitle">
+        <h2 id="heldTitle"><span class="step-no">看</span>学生现在正按着哪些实体键
+          <span class="muted small">（点一枚键即发「请松开」）</span>
+        </h2>
+        <div id="heldStatus" class="held-status" aria-live="polite"></div>
+        <div id="heldKeys" class="held-keys"></div>
+        <p class="hint">每个键帽对应学生机器上<b>当前这一次按下</b>的物理键（按 <code>KeyboardEvent.code</code> 识别）。若学生已经松手、哪怕同一个键又按下了，你点的那次提示到达时会判定为「已错过」。</p>
+      </section>
+
+      <section class="card nudge-card" id="nudgeCard" aria-labelledby="nudgeTitle">
+        <h2 id="nudgeTitle"><span class="step-no">提示</span>「请松开」处理状态</h2>
+        <div id="openNudge" class="open-nudge" aria-live="assertive"></div>
+        <div id="nudgeLog" class="nudge-log"></div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <span>老师端只读学生实时按键并发送松开提示 · 状态经 Python 标准库服务中转 · 与学生页同一房间号</span>
+  </footer>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/teacher.js" defer></script>
+</body>
+</html>

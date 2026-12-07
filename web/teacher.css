@@ -1,0 +1,131 @@
+/* 老师端「请松开」提示台 —— 复用 styles.css 的基础变量/按钮/键帽/卡片 */
+
+.teacher-topbar h1 { font-size: 1.5rem; }
+.room-badge {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  background: rgba(255, 255, 255, .14);
+  border: 1px solid rgba(255, 255, 255, .35);
+  color: #fff; border-radius: 999px; padding: .3rem .9rem; font-weight: 700; font-size: .95rem;
+  white-space: nowrap;
+}
+
+.teacher-layout { max-width: 1080px; }
+
+/* ---------- 落地页 ---------- */
+.room-form { display: flex; gap: .8rem; margin: 1rem 0 .4rem; flex-wrap: wrap; }
+.room-input {
+  flex: 1 1 320px; min-width: 260px; font: inherit; font-size: 1.05rem;
+  padding: .7rem .95rem; border: 2px solid var(--line); border-radius: 12px;
+  background: #fff; color: var(--ink);
+}
+.room-input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+
+/* ---------- 指导页卡片 ---------- */
+.guide-card .guide-top { display: flex; align-items: center; gap: 1.2rem; flex-wrap: wrap; }
+.guide-card .target-group { display: flex; align-items: center; gap: .8rem; }
+.guide-card .tg-label { font-size: 1.1rem; font-weight: 800; }
+.guide-card .tg-label small { display: block; font-weight: 500; color: var(--muted); font-size: .85rem; }
+.guide-card .target-keys { display: flex; gap: .8rem; flex-wrap: wrap; }
+.round-badge {
+  margin-left: auto; font-size: .9rem; font-weight: 800; border-radius: 999px;
+  padding: .35rem .95rem; white-space: nowrap;
+}
+.round-badge.live { background: var(--ok-soft); color: var(--ok); border: 1px solid #9bd8b2; animation: pulse-dot 1.6s ease-in-out infinite; }
+.round-badge.ended { background: var(--void-soft); color: var(--void); border: 1px solid #c3ccd9; }
+@keyframes pulse-dot { 0%, 100% { box-shadow: 0 0 0 0 rgba(21, 128, 61, .35); } 50% { box-shadow: 0 0 0 7px rgba(21, 128, 61, 0); } }
+.guide-ended {
+  margin-top: .9rem; background: var(--void-soft); border: 1px solid #c3ccd9;
+  color: #334155; border-radius: 10px; padding: .7rem .95rem; font-weight: 600;
+}
+
+/* ---------- 实时按住的键 ---------- */
+.held-status { margin: .7rem 0 .8rem; font-size: 1.02rem; min-height: 1.6rem; }
+.held-state.ok { color: var(--ok); font-weight: 700; }
+.held-state.warn { color: var(--warn); font-weight: 700; }
+.held-state.muted { color: var(--muted); }
+
+.held-keys {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: .8rem;
+}
+.held-empty { grid-column: 1 / -1; }
+.held-key-btn {
+  display: flex; flex-direction: column; align-items: center; gap: .35rem;
+  border: 2px solid var(--line); background: #fafbfe; border-radius: 14px;
+  padding: .8rem .6rem .6rem; cursor: pointer; font: inherit;
+  transition: transform .08s ease, border-color .15s ease, box-shadow .15s ease, background .15s;
+}
+.held-key-btn:hover:not(:disabled) {
+  border-color: var(--danger); background: var(--danger-soft);
+  transform: translateY(-2px); box-shadow: 0 8px 18px rgba(185, 28, 28, .16);
+}
+.held-key-btn:active:not(:disabled) { transform: translateY(1px); }
+.held-key-btn:disabled { cursor: not-allowed; opacity: .55; }
+.held-key-btn.targeting {
+  border-color: var(--warn); background: var(--warn-soft);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, .25);
+  opacity: 1;
+}
+.held-keycap { width: 3.6rem; height: 3.6rem; font-size: 1.9rem; }
+.held-btn-label { font-weight: 800; color: var(--danger); font-size: 1.02rem; }
+.held-key-btn.targeting .held-btn-label { color: var(--warn); }
+.held-press-id {
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .72rem;
+  color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ---------- 提示状态 ---------- */
+.open-nudge {
+  border-radius: 12px; padding: .9rem 1.05rem; border: 1px solid var(--line);
+  background: #f8fafc; margin-bottom: .9rem;
+}
+.open-nudge .on-title { font-size: 1.12rem; font-weight: 800; display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+.open-nudge .on-detail { margin-top: .35rem; font-weight: 500; color: #334155; font-size: .95rem; }
+.open-nudge .on-meta { margin-top: .45rem; font-size: .8rem; color: var(--muted); font-family: ui-monospace, Menlo, Consolas, monospace; }
+.on-status { font-size: .95rem; font-weight: 800; }
+.on-dot { width: .8rem; height: .8rem; border-radius: 50%; background: #94a3b8; flex: none; }
+
+.open-nudge.st-sent { background: #eef4ff; border-color: #b9ccf7; }
+.open-nudge.st-sent .on-dot { background: var(--primary); animation: pulse-dot 1.2s infinite; }
+.open-nudge.st-sent .on-status { color: var(--primary-dark); }
+
+.open-nudge.st-shown { background: var(--warn-soft); border-color: #f0c36d; }
+.open-nudge.st-shown .on-dot { background: var(--warn); animation: pulse-dot 1s infinite; }
+.open-nudge.st-shown .on-status { color: var(--warn); }
+
+.open-nudge.st-complied { background: var(--ok-soft); border-color: #9bd8b2; }
+.open-nudge.st-complied .on-dot { background: var(--ok); }
+.open-nudge.st-complied .on-status { color: var(--ok); }
+
+.open-nudge.st-missed { background: var(--danger-soft); border-color: #f0a8a8; }
+.open-nudge.st-missed .on-dot { background: var(--danger); }
+.open-nudge.st-missed .on-status { color: var(--danger); }
+
+.open-nudge.st-dismissed { background: var(--void-soft); border-color: #c3ccd9; }
+.open-nudge.st-dismissed .on-dot { background: var(--void); }
+.open-nudge.st-dismissed .on-status { color: var(--void); }
+
+.open-nudge.idle { background: #f8fafc; }
+.open-nudge.idle .on-title { font-size: 1rem; color: var(--muted); }
+
+.nudge-log-title { font-weight: 700; margin: .2rem 0 .5rem; color: var(--muted); font-size: .9rem; }
+.nudge-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .4rem; }
+.nudge-item {
+  display: flex; align-items: center; gap: .7rem; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 10px; padding: .45rem .7rem; background: #fafbfe; font-size: .92rem;
+}
+.nudge-id { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--muted); font-weight: 700; }
+.nudge-key .keycap { width: 2rem; height: 2rem; min-width: 2rem; font-size: 1rem; }
+.nudge-state-badge { font-weight: 800; border-radius: 999px; padding: .15rem .7rem; font-size: .82rem; }
+.nudge-item.st-sent .nudge-state-badge { background: var(--primary-soft); color: var(--primary-dark); }
+.nudge-item.st-shown .nudge-state-badge { background: var(--warn-soft); color: var(--warn); }
+.nudge-item.st-complied .nudge-state-badge { background: var(--ok-soft); color: var(--ok); }
+.nudge-item.st-missed .nudge-state-badge { background: var(--danger-soft); color: var(--danger); }
+.nudge-item.st-dismissed .nudge-state-badge { background: var(--void-soft); color: var(--void); }
+.nudge-time { margin-left: auto; color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 640px) {
+  .room-form .btn-lg { width: 100%; }
+  .held-keys { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+  .round-badge { margin-left: 0; }
+}

@@ -318,3 +318,81 @@ table.matrix { border-collapse: separate; border-spacing: 0; width: 100%; font-s
   .btn-lg { min-width: 120px; padding: .7rem 1.2rem; }
   .topbar { padding: 1rem; }
 }
+
+/* ---------- 双机协作：学生分享面板 ---------- */
+.share-panel {
+  margin-top: 1.1rem; border-top: 1px dashed var(--line); padding-top: .9rem;
+}
+.share-head { display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap; }
+.share-head h3 { font-size: 1.05rem; }
+.share-box {
+  margin-top: .8rem; border: 1px solid #b9c6e2; border-radius: 12px;
+  background: #f7f9ff; padding: .85rem .95rem; display: flex; flex-direction: column; gap: .6rem;
+}
+.share-link-row { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+.share-link-label { font-weight: 700; font-size: .9rem; color: var(--muted); white-space: nowrap; }
+.share-url-input {
+  flex: 1 1 260px; min-width: 220px; font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: .92rem; padding: .5rem .7rem; border: 2px solid var(--line); border-radius: 9px;
+  background: #fff; color: var(--ink);
+}
+.share-url-input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.share-lan { display: flex; flex-direction: column; gap: .4rem; }
+.lan-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; font-size: .88rem; color: var(--muted); font-weight: 600; }
+.lan-row .lan-url { flex: 1 1 240px; min-width: 200px; }
+.share-status-row { display: flex; gap: 1.1rem; flex-wrap: wrap; font-size: .9rem; color: var(--muted); }
+.presence-state { font-weight: 700; }
+.presence-state.ok { color: var(--ok); }
+.presence-state.warn { color: var(--warn); }
+.share-nudge-log { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.nudge-log-title { width: 100%; font-weight: 700; color: var(--muted); font-size: .86rem; }
+.nudge-chip {
+  display: inline-flex; align-items: center; gap: .3rem; font-size: .82rem; font-weight: 700;
+  border-radius: 999px; padding: .2rem .75rem; border: 1px solid var(--line); background: #fff;
+}
+.nudge-chip.st-sent { background: var(--primary-soft); border-color: #b9ccf7; color: var(--primary-dark); }
+.nudge-chip.st-shown { background: var(--warn-soft); border-color: #f0c36d; color: var(--warn); }
+.nudge-chip.st-complied { background: var(--ok-soft); border-color: #9bd8b2; color: var(--ok); }
+.nudge-chip.st-missed { background: var(--danger-soft); border-color: #f0a8a8; color: var(--danger); }
+.nudge-chip.st-dismissed { background: var(--void-soft); border-color: #c3ccd9; color: var(--void); }
+
+/* ---------- 学生页收到的「请松开」大字提示 ---------- */
+.nudge-banner {
+  position: fixed; top: 1rem; left: 50%; transform: translateX(-50%);
+  z-index: 100; width: min(92vw, 760px);
+  animation: nudge-in .18s ease-out;
+}
+.nudge-banner[hidden] { display: none; }
+.nudge-banner-inner {
+  display: flex; align-items: center; gap: 1rem;
+  background: linear-gradient(120deg, #7c2d12, #b91c1c);
+  color: #fff; border-radius: 18px; padding: 1rem 1.4rem;
+  box-shadow: 0 14px 44px rgba(127, 29, 29, .45), 0 0 0 4px rgba(185, 28, 28, .18);
+  border: 2px solid #fca5a5;
+}
+.nudge-ico {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 3.5rem; height: 3.5rem; border-radius: 50%; flex: none;
+  background: #fff; color: #b91c1c; font-size: 1.8rem; font-weight: 900;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, .28);
+  animation: nudge-wave 1s ease-in-out infinite;
+}
+.nudge-text { flex: 1; min-width: 0; }
+.nudge-title { font-size: 1.35rem; font-weight: 900; letter-spacing: .02em; }
+.nudge-keyline { display: flex; align-items: center; gap: .7rem; margin: .35rem 0 .2rem; flex-wrap: wrap; }
+.nudge-keycap { width: 3.4rem; height: 3.4rem; font-size: 1.7rem; box-shadow: 0 4px 0 #450a0a; }
+.nudge-keyname { font-size: 1.15rem; font-weight: 800; }
+.nudge-sub { font-size: .95rem; color: #fee2e2; font-weight: 600; }
+@keyframes nudge-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(-14px) scale(.97); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+@keyframes nudge-wave {
+  0%, 100% { transform: rotate(-12deg); }
+  50% { transform: rotate(12deg); }
+}
+@media (max-width: 640px) {
+  .nudge-banner-inner { padding: .8rem 1rem; gap: .7rem; }
+  .nudge-title { font-size: 1.1rem; }
+  .nudge-ico { font-size: 1.8rem; }
+}

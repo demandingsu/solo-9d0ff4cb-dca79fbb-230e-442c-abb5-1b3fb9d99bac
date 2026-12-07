@@ -60,6 +60,29 @@
         <button id="endBtn" class="btn btn-danger btn-lg" type="button" disabled>结束本轮</button>
       </div>
       <p class="hint">操作节奏：点<b>开始试按</b> → 按提示把指定键<b>同时按住并击</b>（至少出现过全部键同按）→ 松手 → 点<b>结束本轮</b>。判定条件：指定键曾全部同时按住，且整轮没有收到任何多余键。<b>窗口失焦或页面被隐藏，本轮立即作废。</b></p>
+
+      <div class="share-panel" id="sharePanel">
+        <div class="share-head">
+          <h3>双机协作：把本轮指导页发给老师</h3>
+          <button id="shareBtn" class="btn btn-primary btn-small" type="button" disabled>把本轮指导页发给老师</button>
+        </div>
+        <p class="hint" style="margin-top:.2rem">开始试按后可用。发送后老师在<b>另一台电脑</b>打开链接，能实时看到你正按住哪些实体键；老师点一枚键就会发来一条「请松开」。<b>一条提示处理完才能发下一条</b>；提示到达时若老师点的那次按键已经松开（哪怕同键又按下），老师端会看到「已错过」；你按提示松开那一次按键后，老师端显示「已照做」。本轮结束或失焦作废时，未完成的提示自动收起，下一轮请重新发送新的指导页链接。</p>
+        <div id="shareBox" class="share-box" hidden>
+          <div class="share-link-row">
+            <label class="share-link-label" for="shareRoomUrl">老师打开地址</label>
+            <input id="shareRoomUrl" class="share-url-input" type="text" readonly spellcheck="false" aria-label="老师端链接">
+            <button type="button" class="btn btn-small" data-share-action="copy-url">复制链接</button>
+            <a id="shareOpenLink" class="btn btn-small btn-primary" target="_blank" rel="noopener">打开老师页</a>
+          </div>
+          <div id="shareLan" class="share-lan"></div>
+          <div class="share-status-row">
+            <span>老师连接：<b id="teacherPresence" class="presence-state">等待老师打开…</b></span>
+            <span>学生上报：<b id="studentPresence" class="presence-state">未开始</b></span>
+            <span id="shareRoundState" class="presence-state"></span>
+          </div>
+          <div id="shareNudgeLog" class="share-nudge-log" aria-live="polite"></div>
+        </div>
+      </div>
     </section>
 
     <section class="card" id="recommendCard" aria-labelledby="recTitle">
@@ -85,6 +108,17 @@
   <footer class="footer">
     <span>纯 Python 标准库服务 · 浏览器采集物理键位（KeyboardEvent.code）· Docker Compose 启动</span>
   </footer>
+
+  <div id="nudgeBanner" class="nudge-banner" role="alert" aria-live="assertive" hidden>
+    <div class="nudge-banner-inner">
+      <span class="nudge-ico" aria-hidden="true">松</span>
+      <div class="nudge-text">
+        <div class="nudge-title">老师请你松开这枚键</div>
+        <div class="nudge-keyline"><span id="nudgeKeyCap" class="keycap nudge-keycap"></span><span id="nudgeKeyName" class="nudge-keyname"></span></div>
+        <div class="nudge-sub">松开<b>老师点的这一次</b>按键后，老师端会显示「已照做」</div>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast" hidden></div>
   <script src="/app.js" defer></script>

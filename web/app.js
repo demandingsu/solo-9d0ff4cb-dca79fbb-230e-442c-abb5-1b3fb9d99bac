@@ -12,12 +12,25 @@
     data: null,            // 最近一次 /api/state 快照
     target: null,          // 本轮目标 {groupIndex,dots,label,bits,layoutId,swaps,keys,keySet}
     round: 'idle',         // 'idle' | 'running'
+    roundToken: 0,         // 每点一次“开始试按”递增，用于区分轮次/房间
     capture: null,         // 本轮采集缓冲
     lastResult: null,      // 最近一次服务端判定的 trial
     submitError: null,
     lastPayload: null,
     submitting: false,
     withdrawNotice: null,  // 推荐被复测撤回时的摆法 id
+    // 双机协作
+    share: null,           // {roomId, teacherPath, url, loopTimer, busy}
+    room: null,            // 最近一次房间快照
+    activeNudge: null,     // 学生页正在亮出的 nudge（已确认那次按键仍按住）
+    awaitRelease: null,    // {nudgeId, pressId, code} 等这一次 keyup
+    nudgeOutbox: [],       // 待重试的状态回报 [{nid, status}]
+    nudgeDecision: new Map(), // nudgeId -> 'shown' | 'missed'（本房间已判定）
+    shareLoopRunning: false,
+    shareBusy: false,
+    shareTimer: null,
+    presenceTimer: null,
+    reportDraining: false,
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -270,6 +283,16 @@
       state.withdrawNotice = null;
       state.round = 'idle';
       state.capture = null;
+      // 配置变更后旧共享房间的指导页已过时，停止共享并收起提示
+      stopShareLoop();
+      state.share = null;
+      state.room = null;
+      state.activeNudge = null;
+      state.awaitRelease = null;
+      state.nudgeOutbox = [];
+      state.nudgeDecision = new Map();
+      renderNudgeBanner();
+      renderShare();
       state.target = initialTarget(snap.analysis);
       renderAll();
       msg.className = 'form-msg ok';
@@ -418,6 +441,12 @@
     $('#startBtn').textContent = running ? '试按进行中…' : '开始试按';
     $('#configForm').inert = running;
     $('#clearEvidenceBtn').disabled = running;
+    const shareBtn = $('#shareBtn');
+    if (shareBtn) {
+      const sharedThisRound = !!(state.share && state.share.roundToken === state.roundToken);
+      shareBtn.disabled = !running || !state.target || (state.shareBusy ?? false);
+      shareBtn.textContent = sharedThisRound ? '✓ 本轮指导页已发送（点此复制链接）' : '把本轮指导页发给老师';
+    }
   }
 
   function startRound() {
@@ -425,7 +454,19 @@
     state.lastResult = null;
     state.submitError = null;
     state.lastPayload = null;
+    state.roundToken += 1;
+    // 新一轮 = 新指导页：收起上一轮的共享/提示状态（旧房间已在结束/作废时 round-end）
+    stopShareLoop();
+    state.share = null;
+    state.room = null;
+    state.activeNudge = null;
+    state.awaitRelease = null;
+    state.nudgeOutbox = [];
+    state.nudgeDecision = new Map();
+    renderNudgeBanner();
+    renderShare();
     state.capture = {
+      id: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
       t0: performance.now(),
       events: [],
       down: new Set(),
@@ -433,6 +474,9 @@
       extra: new Set(),
       chord: false,
       blurred: false,
+      pressSeq: 0,
+      // code -> 当前这次按住的 pressId（松手即删除；同键重按会得到新 id）
+      activeByCode: new Map(),
     };
     state.round = 'running';
     renderResult();
@@ -474,6 +518,8 @@
   function endRound() {
     if (state.round !== 'running') return;
     state.round = 'idle';
+    collapseActiveNudge('ended');
+    notifyShareEnd('ended');
     const payload = buildPayload(false);
     state.lastPayload = payload;
     renderLive();
@@ -486,12 +532,23 @@
     const cap = state.capture;
     if (cap) cap.blurred = true;
     state.round = 'idle';
+    collapseActiveNudge('void');
+    notifyShareEnd('void');
     const payload = buildPayload(true);
     state.lastPayload = payload;
     renderLive();
     updateButtons();
     toast('检测到失焦/页面隐藏，本轮作废');
     submitReport(payload);
+  }
+
+  // 试按结束/作废：学生页立即收起正在亮的提示；服务端会把未完成 nudge 置 dismissed
+  function collapseActiveNudge(_reason) {
+    if (state.activeNudge || state.awaitRelease) {
+      state.activeNudge = null;
+      state.awaitRelease = null;
+      renderNudgeBanner();
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -504,8 +561,10 @@
     e.preventDefault();
     if (e.repeat) return; // 自动重复不重复入栈
     const cap = state.capture;
+    const pressId = `p${cap.id}-${++cap.pressSeq}`;
     cap.events.push({ t: Math.round(performance.now() - cap.t0), type: 'down', code });
     cap.down.add(code);
+    cap.activeByCode.set(code, pressId); // 本次按下的实例标识
     if (!cap.expected.has(code)) cap.extra.add(code);
     if (cap.expected.size > 0 && [...cap.expected].every((c) => cap.down.has(c))) {
       cap.chord = true;
@@ -517,17 +576,327 @@
     if (state.round !== 'running' || !state.capture) return;
     const code = eventCode(e);
     if (!code) return;
-    state.capture.events.push({
-      t: Math.round(performance.now() - state.capture.t0),
+    const cap = state.capture;
+    // 结束该 code 当前的按键实例（必须在 delete 前取出 pressId）
+    const pressId = cap.activeByCode.get(code) || null;
+    cap.activeByCode.delete(code);
+    cap.events.push({
+      t: Math.round(performance.now() - cap.t0),
       type: 'up', code,
     });
-    state.capture.down.delete(code);
+    cap.down.delete(code);
     renderLive();
+    // 学生页已亮出的提示：松开的正是老师点的那一次 -> 回报「已照做」
+    if (state.awaitRelease && pressId && state.awaitRelease.pressId === pressId) {
+      const { nudgeId } = state.awaitRelease;
+      state.awaitRelease = null;
+      state.activeNudge = null;
+      renderNudgeBanner();
+      enqueueReport(nudgeId, 'complied');
+      toast(`已按老师提示松开 ${codeLabel(code)}，老师端显示「已照做」`);
+    }
   }
 
   function onWindowBlur() { voidRound('blur'); }
   function onVisibilityChange() {
     if (document.visibilityState === 'hidden') voidRound('visibility');
+  }
+
+  // -------------------------------------------------------------------------
+  // 双机协作：共享本轮指导页 + 接收老师的「请松开」提示
+  // -------------------------------------------------------------------------
+  function teacherUrl(roomId) {
+    return `${location.origin}/t/${roomId}`;
+  }
+
+  function nudgeStatusText(status) {
+    return {
+      sent: '已发送·待确认',
+      shown: '学生已亮提示·待松开',
+      complied: '已照做',
+      missed: '已错过',
+      dismissed: '已收起',
+    }[status] || status;
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (_) { /* ignore */ }
+      ta.remove();
+      return ok;
+    }
+  }
+
+  async function createShare() {
+    if (!state.target || state.round !== 'running' || state.shareBusy) return;
+    // 同一轮已创建过房间：聚焦并选中链接，方便再次复制/发给老师
+    if (state.share && state.share.roundToken === state.roundToken) {
+      const inp = $('#shareRoomUrl');
+      if (inp) { inp.focus(); inp.select(); }
+      return;
+    }
+    state.shareBusy = true;
+    updateButtons();
+    try {
+      const snap = await api('/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ target: state.target }),
+      });
+      state.share = {
+        roomId: snap.roomId,
+        teacherPath: snap.teacherPath,
+        url: teacherUrl(snap.roomId),
+        roundToken: state.roundToken,
+      };
+      state.room = snap.room;
+      state.nudgeDecision = new Map();
+      state.nudgeOutbox = [];
+      renderShare();
+      startShareLoop();
+      toast('本轮指导页已生成：把链接发给老师，在另一台电脑打开');
+    } catch (err) {
+      toast('创建共享房间失败：' + err.message);
+    } finally {
+      state.shareBusy = false;
+      updateButtons();
+    }
+  }
+
+  function stopShareLoop() {
+    if (state.shareTimer) { clearTimeout(state.shareTimer); state.shareTimer = null; }
+    if (state.presenceTimer) { clearInterval(state.presenceTimer); state.presenceTimer = null; }
+    state.shareLoopRunning = false;
+  }
+
+  // 两条独立循环：
+  //  - 上报循环：每 200ms 推送当前按住的按键实例（不被轮询慢响应阻塞，
+  //    老师端看到的按键尽量实时）；
+  //  - 轮询循环：递归调度拉取房间快照、处理提示、回报状态。
+  function startShareLoop() {
+    stopShareLoop();
+    state.presenceTimer = setInterval(() => { sendPresence(); }, 200);
+    sendPresence();
+    const pollTick = async () => {
+      if (!state.share) { state.shareLoopRunning = false; return; }
+      state.shareLoopRunning = true;
+      try {
+        await Promise.all([pollRoom(), drainOutbox()]);
+      } catch (_) { /* 单次失败下一轮重试 */ }
+      state.shareTimer = setTimeout(pollTick, 220);
+    };
+    state.shareTimer = setTimeout(pollTick, 80);
+  }
+
+  async function sendPresence() {
+    if (!state.share) return;
+    const held = [];
+    if (state.round === 'running' && state.capture) {
+      for (const [code, pressId] of state.capture.activeByCode) {
+        held.push({ code, pressId });
+      }
+    }
+    try {
+      const body = await api(`/api/rooms/${state.share.roomId}/presence`, {
+        method: 'POST',
+        body: JSON.stringify({ held, roundActive: state.round === 'running' }),
+      });
+      state.room = body.room;
+    } catch (_) { /* 下轮重试 */ }
+  }
+
+  async function pollRoom() {
+    if (!state.share) return;
+    const room = await api(`/api/rooms/${state.share.roomId}?role=student`);
+    state.room = room;
+    handleRoomNudges(room);
+    renderShareStatus();
+    // 兜底：房间已结束而本地横幅还在（正常路径已在 endRound/voidRound 收起）
+    if (!room.roundActive && state.activeNudge) {
+      state.activeNudge = null;
+      state.awaitRelease = null;
+      renderNudgeBanner();
+    }
+  }
+
+  // 收到房间快照后处理“新到的 sent 提示”，并与服务端终态对账
+  function handleRoomNudges(room) {
+    for (const n of room.nudges || []) {
+      if (n.status !== 'sent') continue;
+      if (state.nudgeDecision.has(n.id)) continue;
+      // 关键核对：老师点击的那次按键实例，现在是否仍是该 code 当前按住的实例。
+      // 松手后同键重按会产生新 pressId，这里判定为“已错过”且不显示提示。
+      const cap = state.capture;
+      const stillHeld = !!(state.round === 'running' && cap &&
+        cap.activeByCode.get(n.code) === n.pressId);
+      if (stillHeld) {
+        state.nudgeDecision.set(n.id, 'shown');
+        state.activeNudge = n;
+        state.awaitRelease = { nudgeId: n.id, pressId: n.pressId, code: n.code };
+        renderNudgeBanner();
+        enqueueReport(n.id, 'shown');
+      } else {
+        state.nudgeDecision.set(n.id, 'missed');
+        enqueueReport(n.id, 'missed');
+        toast(`老师的「请松开 ${codeLabel(n.code)}」到达时，那次按键已松开，已回报「已错过」`);
+      }
+    }
+    if (state.activeNudge) {
+      const fresh = (room.nudges || []).find((x) => x.id === state.activeNudge.id);
+      if (fresh && fresh.status !== 'sent' && fresh.status !== 'shown') {
+        state.activeNudge = null;
+        state.awaitRelease = null;
+        renderNudgeBanner();
+      }
+    }
+  }
+
+  function enqueueReport(nid, status) {
+    if (!state.nudgeOutbox.some((r) => r.nid === nid && r.status === status)) {
+      state.nudgeOutbox.push({ nid, status });
+    }
+    drainOutbox();
+  }
+
+  // 串行排空回报队列：严格按 shown -> complied 顺序发送；
+  // 同一时刻只允许一个排空循环，避免并发调用把队首重复发送后多次 shift 丢项。
+  async function drainOutbox() {
+    if (!state.share || state.reportDraining) return;
+    state.reportDraining = true;
+    try {
+      while (state.share && state.nudgeOutbox.length) {
+        const item = state.nudgeOutbox[0];
+        try {
+          const body = await api(
+            `/api/rooms/${state.share.roomId}/nudges/${item.nid}/report`,
+            { method: 'POST', body: JSON.stringify({ status: item.status }) });
+          state.room = body.room;
+          state.nudgeOutbox.shift();
+          handleRoomNudges(state.room);
+          renderShareStatus();
+        } catch (_) {
+          break; // 队首发送失败：保留，等下一轮轮询/新事件再次触发排空
+        }
+      }
+    } finally {
+      state.reportDraining = false;
+    }
+  }
+
+  async function notifyShareEnd(reason) {
+    if (!state.share) return;
+    try {
+      await api(`/api/rooms/${state.share.roomId}/round-end`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      });
+    } catch (_) { /* 轮询/重试不影响本地收尾 */ }
+  }
+
+  function renderNudgeBanner() {
+    const banner = $('#nudgeBanner');
+    if (!banner) return;
+    const n = state.activeNudge;
+    if (!n) {
+      banner.hidden = true;
+      delete banner.dataset.nudgeId;
+      return;
+    }
+    banner.hidden = false;
+    banner.dataset.nudgeId = String(n.id);
+    $('#nudgeKeyCap').textContent = codeLabel(n.code);
+    $('#nudgeKeyName').textContent = `实体键 ${codeLabel(n.code)}（${n.code}）`;
+  }
+
+  function renderShare() {
+    const box = $('#shareBox');
+    if (!box) return;
+    if (!state.share) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    const urlInput = $('#shareRoomUrl');
+    if (document.activeElement !== urlInput) urlInput.value = state.share.url;
+    const link = $('#shareOpenLink');
+    if (link) link.href = state.share.url;
+    const lan = $('#shareLan');
+    if (lan) { lan.dataset.loaded = ''; lan.innerHTML = ''; }
+    renderLanInfo();
+    renderShareStatus();
+  }
+
+  async function renderLanInfo() {
+    const lan = $('#shareLan');
+    if (!lan || !state.share || lan.dataset.loaded === '1') return;
+    try {
+      const info = await api('/api/net-info');
+      const ips = info.lanIps || [];
+      lan.dataset.loaded = '1';
+      if (!ips.length) {
+        lan.innerHTML = '<span class="muted small">老师在另一台电脑时，把链接里的 localhost 换成本机局域网 IP（Compose 默认端口 8000）。</span>';
+        return;
+      }
+      const port = location.port || '8000';
+      lan.innerHTML = ips.map((ip) => `
+        <div class="lan-row">另一台电脑（同一局域网）打开：
+          <input class="share-url-input lan-url" type="text" readonly spellcheck="false"
+                 value="http://${esc(ip)}:${esc(port)}/t/${esc(state.share.roomId)}">
+          <button type="button" class="btn btn-small" data-share-action="copy-lan">复制</button>
+        </div>`).join('');
+    } catch (_) { /* 无网络信息不影响主流程 */ }
+  }
+
+  function renderShareStatus() {
+    if (!state.share || !state.room) return;
+    const room = state.room;
+    const now = room.now || Date.now() / 1000;
+    const tEl = $('#teacherPresence');
+    if (tEl) {
+      const age = room.teacherSeen ? now - room.teacherSeen : Infinity;
+      if (room.teacherSeen && age < 6) {
+        tEl.textContent = '已打开，正在看你按住的键';
+        tEl.className = 'presence-state ok';
+      } else if (room.teacherSeen) {
+        tEl.textContent = `老师页面约 ${Math.max(1, Math.round(age))} 秒前在线`;
+        tEl.className = 'presence-state warn';
+      } else {
+        tEl.textContent = '等待老师打开链接…';
+        tEl.className = 'presence-state';
+      }
+    }
+    const sEl = $('#studentPresence');
+    if (sEl) {
+      const held = (room.presence && room.presence.held) || [];
+      sEl.textContent = state.round === 'running'
+        ? `正在上报 ${held.length} 枚按住的实体键`
+        : '本轮未在试按';
+      sEl.className = 'presence-state' + (state.round === 'running' ? ' ok' : '');
+    }
+    const rEl = $('#shareRoundState');
+    if (rEl) {
+      rEl.textContent = room.roundActive
+        ? '● 本轮共享进行中'
+        : (room.roundEndReason === 'void' ? '本轮已失焦作废，未完成提示已收起' : '本轮已结束，未完成提示已收起');
+      rEl.className = 'presence-state ' + (room.roundActive ? 'ok' : 'warn');
+    }
+    const log = $('#shareNudgeLog');
+    if (log) {
+      const nudges = room.nudges || [];
+      log.innerHTML = nudges.length
+        ? '<div class="nudge-log-title">本房间提示记录（与老师端同步）：</div>' +
+          nudges.map((n) => `<span class="nudge-chip st-${n.status}" data-nudge-id="${n.id}">请松开 ${esc(codeLabel(n.code))} → ${esc(nudgeStatusText(n.status))}</span>`).join('')
+        : '<span class="muted small">老师点按住的键后，「请松开」记录会显示在这里。</span>';
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -775,6 +1144,21 @@
 
     $('#startBtn').addEventListener('click', startRound);
     $('#endBtn').addEventListener('click', endRound);
+
+    // 双机协作：发送本轮指导页 / 复制链接
+    $('#shareBtn').addEventListener('click', createShare);
+    $('#sharePanel').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-share-action]');
+      if (!btn) return;
+      if (btn.dataset.shareAction === 'copy-url') {
+        const ok = await copyText($('#shareRoomUrl').value);
+        toast(ok ? '老师端链接已复制，发到另一台电脑打开' : '复制失败，请手动选择链接复制');
+      } else if (btn.dataset.shareAction === 'copy-lan') {
+        const inp = btn.parentElement.querySelector('.lan-url');
+        const ok = await copyText(inp ? inp.value : '');
+        toast(ok ? '局域网地址已复制' : '复制失败，请手动复制');
+      }
+    });
 
     $('#clearEvidenceBtn').addEventListener('click', async () => {
       if (state.round === 'running') return;

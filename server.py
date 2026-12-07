@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
+import socket
 import threading
 import time
 import urllib.parse
@@ -350,6 +352,7 @@ class AppState:
         self.trials = []          # 全部轮次记录（含作废），新的在后
         self.evidence = {}         # keySet -> 最近一次有效（非 void）试按
         self.next_id = 1
+        self.room_manager = RoomManager()  # 学生↔老师双机协作房间
 
     def replace_config(self, payload) -> dict:
         config = validate_config(payload)
@@ -433,6 +436,266 @@ class AppState:
                 "evidenceCount": len(self.evidence),
                 "serverTime": time.time(),
             }
+
+
+# ---------------------------------------------------------------------------
+# 双机协作：学生把本轮指导页共享给老师，老师实时看按住的实体键并发「请松开」
+#
+# 语义（题目要求）：
+#   - 学生开始试按后创建一个房间，房间里保存“本轮指导页”快照（目标点组/键位）；
+#   - 学生端持续上报当前按住的实体键，每个按键实例带一次性 pressId
+#     （同键松手后再按下会得到新 pressId，因此能区分“老师点的那次”）；
+#   - 老师端看到按住的键，点一枚即创建一条 nudge（请松开），
+#     同一房间同时只允许一条未处理完（sent/shown）的提示；
+#   - 学生端收到 sent 后自行核对 pressId 是否仍是当前按住的那一次：
+#       仍是 -> 亮提示并回报 shown；随后该 pressId 的 keyup 到达 -> 回报 complied；
+#       已不是（已松手，哪怕同键重按）-> 不显示，直接回报 missed；
+#   - 试按结束 / 失焦作废 -> round-end，所有未完成 nudge 置 dismissed（收起）；
+#     下一轮由学生创建新房间（新指导页链接）。
+# ---------------------------------------------------------------------------
+
+ROOM_ID_RE = re.compile(r"^[A-Za-z0-9]{4,32}$")
+SAFE_CODE_RE = re.compile(r"^[A-Za-z0-9_:.-]{1,32}$")
+PRESS_ID_RE = re.compile(r"^[A-Za-z0-9_:.-]{1,64}$")
+
+NUDGE_OPEN_STATUSES = ("sent", "shown")
+NUDGE_TERMINAL_STATUSES = ("complied", "missed", "dismissed")
+ROOM_TTL_SECONDS = 24 * 3600
+MAX_ROOMS = 200
+
+
+class RoomAPIError(Exception):
+    """协作接口的可预期错误，status 为建议 HTTP 状态码。"""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def detect_lan_ips():
+    """尽力探测本机局域网 IPv4（用于提示“另一台电脑”访问地址）。"""
+    ips = set()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        try:
+            sock.connect(("8.8.8.8", 80))
+            ips.add(sock.getsockname()[0])
+        except OSError:
+            pass
+    finally:
+        sock.close()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if ip and not ip.startswith("127."))
+
+
+def clean_code(value) -> str:
+    if not isinstance(value, str) or not SAFE_CODE_RE.match(value):
+        raise RoomAPIError("按键标识不正确", 400)
+    return value
+
+
+def clean_press_id(value) -> str:
+    if not isinstance(value, str) or not PRESS_ID_RE.match(value):
+        raise RoomAPIError("按键实例标识不正确", 400)
+    return value
+
+
+class ShareRoom:
+    def __init__(self, room_id: str, target: dict):
+        self.id = room_id
+        self.target = target if isinstance(target, dict) else {}
+        now = time.time()
+        self.created_at = now
+        self.updated_at = now
+        self.student_seen = 0.0      # 学生轮询/上报最近时间
+        self.teacher_seen = 0.0      # 老师轮询最近时间
+        self.round_active = True
+        self.round_end_reason = None  # 'ended' | 'void'
+        self.held = []               # [{code, pressId}]，当前按住的“按键实例”
+        self.presence_at = 0.0
+        self.nudges = []             # 按创建顺序
+        self.next_nudge_id = 1
+
+    def open_nudge(self):
+        for n in self.nudges:
+            if n["status"] in NUDGE_OPEN_STATUSES:
+                return n
+        return None
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "target": self.target,
+            "roundActive": self.round_active,
+            "roundEndReason": self.round_end_reason,
+            "createdAt": self.created_at,
+            "updatedAt": self.updated_at,
+            "now": time.time(),
+            "studentSeen": self.student_seen,
+            "teacherSeen": self.teacher_seen,
+            "presence": {"held": list(self.held), "updatedAt": self.presence_at},
+            "nudges": [dict(n) for n in self.nudges],
+            "openNudge": self.open_nudge(),
+            "canSend": bool(self.round_active and self.open_nudge() is None),
+        }
+
+
+class RoomManager:
+    """线程安全的内存房间表（教室单机工具，重启即清空，与试按状态一致）。"""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.rooms: dict[str, ShareRoom] = {}
+
+    def _require(self, room_id: str) -> ShareRoom:
+        if not isinstance(room_id, str) or not ROOM_ID_RE.match(room_id):
+            raise RoomAPIError("房间号不正确", 404)
+        room = self.rooms.get(room_id)
+        if room is None:
+            raise RoomAPIError("指导页链接不存在或已过期，请让学生重新发送", 404)
+        return room
+
+    def _sweep_locked(self, now: float):
+        stale = [rid for rid, r in self.rooms.items()
+                 if now - r.updated_at > ROOM_TTL_SECONDS]
+        for rid in stale:
+            del self.rooms[rid]
+        if len(self.rooms) > MAX_ROOMS:
+            overflow = len(self.rooms) - MAX_ROOMS
+            oldest = sorted(self.rooms, key=lambda k: self.rooms[k].updated_at)[:overflow]
+            for rid in oldest:
+                del self.rooms[rid]
+
+    def create_room(self, target) -> dict:
+        if not isinstance(target, dict):
+            raise RoomAPIError("本轮指导页内容不正确", 400)
+        with self.lock:
+            now = time.time()
+            self._sweep_locked(now)
+            room_id = None
+            for _ in range(20):
+                candidate = secrets.token_hex(4)  # 8 位十六进制，便于口头/手工输入
+                if candidate not in self.rooms:
+                    room_id = candidate
+                    break
+            if room_id is None:  # 理论上不会发生
+                raise RoomAPIError("房间创建失败，请重试", 500)
+            room = ShareRoom(room_id, target)
+            self.rooms[room_id] = room
+            return room.to_dict()
+
+    def get_room(self, room_id: str, role: str | None = None) -> dict:
+        with self.lock:
+            room = self._require(room_id)
+            now = time.time()
+            room.updated_at = now
+            if role == "teacher":
+                room.teacher_seen = now
+            elif role == "student":
+                room.student_seen = now
+            return room.to_dict()
+
+    def update_presence(self, room_id: str, held, round_active) -> dict:
+        with self.lock:
+            room = self._require(room_id)
+            if not isinstance(held, list) or len(held) > 32:
+                raise RoomAPIError("当前按住按键数据格式不正确", 400)
+            clean = []
+            seen_codes = set()
+            for item in held:
+                if not isinstance(item, dict):
+                    raise RoomAPIError("当前按住按键数据格式不正确", 400)
+                code = clean_code(item.get("code"))
+                press_id = clean_press_id(item.get("pressId"))
+                if code in seen_codes:
+                    continue
+                seen_codes.add(code)
+                clean.append({"code": code, "pressId": press_id})
+            room.held = clean
+            room.presence_at = time.time()
+            room.updated_at = room.presence_at
+            # round_active 以显式 round-end 为准；这里只接受布尔并记录，
+            # 防止学生端异常时把已结束房间“复活”。
+            if isinstance(round_active, bool) and round_active and not room.round_active:
+                pass
+            return room.to_dict()
+
+    def create_nudge(self, room_id: str, code: str, press_id: str) -> tuple[dict, dict]:
+        code = clean_code(code)
+        press_id = clean_press_id(press_id)
+        with self.lock:
+            room = self._require(room_id)
+            if not room.round_active:
+                raise RoomAPIError("本轮试按已结束，请让学生发送新一轮的指导页链接", 409)
+            if room.open_nudge() is not None:
+                raise RoomAPIError("上一条「请松开」还没处理完，一条提示处理完才能发下一条", 409)
+            nudge = {
+                "id": room.next_nudge_id,
+                "code": code,
+                "letter": code_letter(code),
+                "pressId": press_id,
+                "status": "sent",          # sent -> shown -> complied
+                                           # sent -> missed；任意开放 -> dismissed
+                "createdAt": time.time(),
+                "shownAt": None,
+                "resolvedAt": None,
+                "missReason": None,
+                "dismissReason": None,
+            }
+            room.next_nudge_id += 1
+            room.nudges.append(nudge)
+            room.updated_at = nudge["createdAt"]
+            return dict(nudge), room.to_dict()
+
+    def report_nudge(self, room_id: str, nudge_id: int, status: str) -> tuple[dict, dict]:
+        if status not in ("shown", "missed", "complied"):
+            raise RoomAPIError("提示状态不正确", 400)
+        try:
+            nid = int(nudge_id)
+        except (TypeError, ValueError):
+            raise RoomAPIError("提示编号不正确", 400)
+        with self.lock:
+            room = self._require(room_id)
+            nudge = next((n for n in room.nudges if n["id"] == nid), None)
+            if nudge is None:
+                raise RoomAPIError("提示不存在", 404)
+            current = nudge["status"]
+            allowed_transitions = {
+                "sent": {"shown", "missed"},
+                "shown": {"complied"},
+            }
+            if status in allowed_transitions.get(current, set()):
+                now = time.time()
+                nudge["status"] = status
+                if status == "shown":
+                    nudge["shownAt"] = now
+                else:
+                    nudge["resolvedAt"] = now
+                if status == "missed":
+                    nudge["missReason"] = "release-before-show"
+            # 重复/迟到的回报（含 dismissed 后才到的 complied）幂等忽略，
+            # 以服务端当前状态为准返回快照，由前端自行对账。
+            room.updated_at = time.time()
+            return dict(nudge), room.to_dict()
+
+    def end_round(self, room_id: str, reason: str) -> dict:
+        reason = reason if reason in ("ended", "void") else "ended"
+        with self.lock:
+            room = self._require(room_id)
+            room.round_active = False
+            room.round_end_reason = reason
+            now = time.time()
+            for nudge in room.nudges:
+                if nudge["status"] in NUDGE_OPEN_STATUSES:
+                    nudge["status"] = "dismissed"
+                    nudge["resolvedAt"] = now
+                    nudge["dismissReason"] = reason
+            room.updated_at = now
+            return room.to_dict()
 
 
 # ---------------------------------------------------------------------------
@@ -521,8 +784,27 @@ def build_handler(state: AppState):
             if path == "/api/health":
                 self.send_json({"ok": True, "service": "braille-chord-check"})
                 return
+            if path == "/api/net-info":
+                self.send_json({
+                    "lanIps": detect_lan_ips(),
+                    "port": self.server.server_address[1],
+                })
+                return
             if path == "/api/state":
                 self.send_json(state.snapshot())
+                return
+            # 双机协作房间轮询（学生 ?role=student / 老师 ?role=teacher）
+            m_room = re.fullmatch(r"/api/rooms/([A-Za-z0-9]{4,32})", path)
+            if m_room:
+                role = urllib.parse.parse_qs(parsed.query).get("role", [None])[0]
+                try:
+                    self.send_json(state.room_manager.get_room(m_room.group(1), role))
+                except RoomAPIError as exc:
+                    self.send_error_json(exc.status, str(exc))
+                return
+            # 老师端友好地址：/teacher.html?room=xxxx 或 /t/xxxx
+            if path == "/teacher" or re.fullmatch(r"/t/[A-Za-z0-9]{4,32}", path):
+                self.serve_static("teacher.html")
                 return
             if path == "/favicon.ico":
                 self.send_response(204)
@@ -561,7 +843,59 @@ def build_handler(state: AppState):
                     state.clear_evidence()
                     self.send_json(state.snapshot())
                     return
+                # ---- 双机协作：房间 ----
+                if path == "/api/rooms":
+                    payload = self.read_json_body()
+                    room = state.room_manager.create_room(payload.get("target"))
+                    self.send_json({"roomId": room["id"],
+                                    "teacherPath": f"/t/{room['id']}",
+                                    "room": room}, status=201)
+                    return
+
+                m_presence = re.fullmatch(
+                    r"/api/rooms/([A-Za-z0-9]{4,32})/presence", path)
+                if m_presence:
+                    payload = self.read_json_body()
+                    room = state.room_manager.update_presence(
+                        m_presence.group(1),
+                        payload.get("held", []),
+                        payload.get("roundActive"))
+                    self.send_json({"room": room})
+                    return
+
+                m_nudges = re.fullmatch(
+                    r"/api/rooms/([A-Za-z0-9]{4,32})/nudges", path)
+                if m_nudges:
+                    payload = self.read_json_body()
+                    nudge, room = state.room_manager.create_nudge(
+                        m_nudges.group(1),
+                        payload.get("code", ""),
+                        payload.get("pressId", ""))
+                    self.send_json({"nudge": nudge, "room": room}, status=201)
+                    return
+
+                m_report = re.fullmatch(
+                    r"/api/rooms/([A-Za-z0-9]{4,32})/nudges/(\d+)/report", path)
+                if m_report:
+                    payload = self.read_json_body()
+                    nudge, room = state.room_manager.report_nudge(
+                        m_report.group(1), int(m_report.group(2)),
+                        payload.get("status", ""))
+                    self.send_json({"nudge": nudge, "room": room})
+                    return
+
+                m_end = re.fullmatch(
+                    r"/api/rooms/([A-Za-z0-9]{4,32})/round-end", path)
+                if m_end:
+                    payload = self.read_json_body() if self.headers.get("Content-Length") else {}
+                    room = state.room_manager.end_round(
+                        m_end.group(1), payload.get("reason", "ended"))
+                    self.send_json({"room": room})
+                    return
+
                 self.send_error_json(404, "接口不存在")
+            except RoomAPIError as exc:
+                self.send_error_json(exc.status, str(exc))
             except ValueError as exc:
                 self.send_error_json(400, str(exc))
             except Exception as exc:  # noqa: BLE001 - 任何意外都返回 JSON
